@@ -2,6 +2,7 @@ import re
 import cv2
 from ultralytics import YOLO
 from fast_plate_ocr import LicensePlateRecognizer
+from modelo.database import validar_y_registrar
 
 # ================= CONFIGURACIÓN Y MODELOS =================
 # Los modelos se cargan aquí afuera para que se suban a la RAM 
@@ -78,9 +79,9 @@ def tipo_por_vehiculo(plate_box, vehicle_boxes):
     return None
 
 # ================= FUNCIÓN PRINCIPAL DE EJECUCIÓN =================
-def ejecutar_modelo(input_path: str):
+def ejecutar_modelo(img):
     """Procesa una sola imagen, aplica la lógica de validación y guarda el resultado."""
-    img = cv2.imread(input_path)
+    #img = cv2.imread(input_path)
     if img is None: return
 
     # 1. Inferencia
@@ -115,12 +116,9 @@ def ejecutar_modelo(input_path: str):
             color = (0, 165, 255) # Naranja
             texto_final = f"INCIERTO: {raw}"
         else:
-            if plate in PLACAS_REGISTRADAS:
-                estado = "REGISTRADA"
-                color = (0, 255, 0) # Verde
-            else:
-                estado = "NO REGISTRADA"
-                color = (0, 0, 255) # Rojo
+            # === AQUÍ OCURRE LA VALIDACIÓN EN SQLITE ===
+            estado = validar_y_registrar(plate)
+            color = (0, 255, 0) if estado == "REGISTRADA" else (0, 0, 255)
             texto_final = f"{plate} - {estado}"
 
         # 5. Dibujar en la imagen
