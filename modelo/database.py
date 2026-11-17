@@ -17,17 +17,17 @@ def inicializar_bd():
                  (id INTEGER PRIMARY KEY AUTOINCREMENT, 
                   placa TEXT, 
                   estado TEXT, 
-                  confianza_ocr REAL,
+                  latencia_ms REAL,
                   timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)''')
     
     # Insertar placas de prueba simuladas[cite: 1]
-    placas_prueba = [('ABC123', 'Empresa 1'), ('XYZ987', 'Empresa 2'), ('MOT01A', 'Visitante')]
+    placas_prueba = [('ABC123', 'Prueba 1'), ('XYZ987', 'Prueba 2'), ('MOT01A', 'Prueba 3')]
     c.executemany("INSERT OR IGNORE INTO autorizados (placa, propietario) VALUES (?, ?)", placas_prueba)
     
     conn.commit()
     conn.close()
 
-def validar_y_registrar(placa: str):
+def validar_y_registrar(placa: str, latencia_ms: float):
     """Consulta la base de datos y guarda el registro de la lectura."""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()

@@ -1,5 +1,6 @@
 import re
 import cv2
+import time
 from ultralytics import YOLO
 from fast_plate_ocr import LicensePlateRecognizer
 from modelo.database import validar_y_registrar
@@ -80,8 +81,10 @@ def tipo_por_vehiculo(plate_box, vehicle_boxes):
 
 # ================= FUNCIÓN PRINCIPAL DE EJECUCIÓN =================
 def ejecutar_modelo(img):
+    
+    tiempo_inicio = time.time()
+
     """Procesa una sola imagen, aplica la lógica de validación y guarda el resultado."""
-    #img = cv2.imread(input_path)
     if img is None: return
 
     # 1. Inferencia
@@ -109,17 +112,24 @@ def ejecutar_modelo(img):
         raw = pred.plate.rstrip("_")
         plate, tipo = normalize(raw, prefer_moto=prefer_moto)
 
+        # Detiene el cronómetro justo en la decisión final
+        latencia_ms = (time.time() - tiempo_inicio) * 1000
+
         # 4. Lógica de Decisión del Proyecto Edge IoT
         if plate is None:
-            # Una lectura incierta debe clasificarse como NO CONCLUYENTE[cite: 3]
             estado = "NO CONCLUYENTE"
-            color = (0, 165, 255) # Naranja
-            texto_final = f"INCIERTO: {raw}"
+            color = (0, 165, 255) 
+            texto_final = f"INCIERTO: {raw} ({latencia_ms:.0f}ms)"
+            # Los casos no concluyentes también deben reportarse[cite: 1]
+            conn = sqlite3.connect("alpr_edge.db")
+            conn.execute("INSERT INTO historial_lecturas (placa, estado, latencia_ms) VALUES (?, ?, ?)", 
+                         (raw, estado, latencia_ms))
+            conn.commit()
+            conn.close()
         else:
-            # === AQUÍ OCURRE LA VALIDACIÓN EN SQLITE ===
-            estado = validar_y_registrar(plate)
+            estado = validar_y_registrar(plate, latencia_ms)
             color = (0, 255, 0) if estado == "REGISTRADA" else (0, 0, 255)
-            texto_final = f"{plate} - {estado}"
+            texto_final = f"{plate} - {estado} ({latencia_ms:.0f}ms)"
 
         # 5. Dibujar en la imagen
         cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)

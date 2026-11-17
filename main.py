@@ -6,6 +6,7 @@ import time
 import os
 from modelo.procesamiento import ejecutar_modelo
 from modelo.database import inicializar_bd
+import sqlite3
 
 app = FastAPI()
 
@@ -51,3 +52,44 @@ def iterar_imagen_procesada():
 @app.get("/stream")
 def video_feed():
     return StreamingResponse(iterar_imagen_procesada(), media_type="multipart/x-mixed-replace; boundary=frame")
+
+
+@app.get("/metricas")
+def obtener_metricas():
+    conn = sqlite3.connect("alpr_edge.db")
+    c = conn.cursor()
+
+    # 1. Calcular Latencia Promedio
+    c.execute("SELECT AVG(latencia_ms) FROM historial_lecturas WHERE latencia_ms IS NOT NULL")
+    latencia_promedio = c.fetchone()[0]
+    latencia_promedio = round(latencia_promedio, 2) if latencia_promedio else 0.0
+
+    # 2. Contar resultados por estado para detectar lecturas inciertas[cite: 3]
+    c.execute("SELECT estado, COUNT(*) FROM historial_lecturas GROUP BY estado")
+    conteos = dict(c.fetchall())
+    
+    total_registradas = conteos.get("REGISTRADA", 0)
+    total_no_registradas = conteos.get("NO REGISTRADA", 0)
+    total_no_concluyentes = conteos.get("NO CONCLUYENTE", 0)
+    total_procesadas = total_registradas + total_no_registradas + total_no_concluyentes
+
+    conn.close()
+
+    # 3. Estructura JSON para el informe del proyecto
+    return {
+        "resumen_ejecucion": {
+            "total_imagenes_procesadas": total_procesadas,
+            "latencia_promedio_ms": latencia_promedio,
+            "casos_no_concluyentes": total_no_concluyentes
+        },
+        "instrucciones_matriz_confusion": {
+            "nota": "Para calcular VP, FP, VN y FN exactos, cruza estos datos con tu lista de 100 imágenes de prueba reales.",
+            "metricas_a_calcular": [
+                "Precision = VP / (VP + FP)",
+                "Recall (Tasa VP) = VP / (VP + FN)",
+                "Especificidad = VN / (VN + FP)",
+                "Accuracy = (VP + VN) / Total"
+            ]
+        },
+        "datos_crudos": conteos
+    }

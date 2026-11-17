@@ -3,11 +3,14 @@
 #include "HTTPClient.h"
 
 // ================= VARIABLES A CONFIGURAR =================
-const char* ssid = "FIBRAZO-8891D0";
-const char* password = "45552647";
+//const char* ssid = "FIBRAZO-8891D0";
+//const char* password = "45552647";
+
+const char* ssid = "FABLAB-UdeC2";
+const char* password = "3Dprint2026*";
 
 // Reemplaza con la IP local de tu laptop Debian en la red
-String serverName = "http://192.168.1.74:8000/upload"; 
+String serverName = "http://192.168.1.137:8000/upload"; 
 // ==========================================================
 
 // Configuración de pines para el modelo estándar AI Thinker
