@@ -18,8 +18,7 @@ def inicializar_bd():
     c = conn.cursor()
     
     # Tabla de vehículos autorizados
-    c.execute('''CREATE TABLE IF NOT EXISTS autorizados 
-                 (placa TEXT PRIMARY KEY, propietario TEXT)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS autorizados (placa TEXT PRIMARY KEY)''')
     
     # Tabla de registros (historial para métricas)
     c.execute('''CREATE TABLE IF NOT EXISTS historial_lecturas 
@@ -29,9 +28,9 @@ def inicializar_bd():
                   latencia_ms REAL,
                   timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)''')
     
-    # Insertar placas de prueba simuladas[cite: 1]
-    placas_prueba = [('ABC123', 'Prueba 1'), ('CZR263', 'Prueba 2'), ('MOT01A', 'Prueba 3')]
-    c.executemany("INSERT OR IGNORE INTO autorizados (placa, propietario) VALUES (?, ?)", placas_prueba)
+    # Insertar placas de prueba simuladas
+    placas_prueba = [('ABC12G',), ('XYZ987',), ('MOT01A',)]
+    c.executemany("INSERT OR IGNORE INTO autorizados (placa) VALUES (?)", placas_prueba)
     
     conn.commit()
     conn.close()
