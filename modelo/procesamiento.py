@@ -3,7 +3,7 @@ import cv2
 import time
 from ultralytics import YOLO
 from fast_plate_ocr import LicensePlateRecognizer
-from modelo.database import validar_y_registrar
+from modelo.database import consultar_autorizacion, registrar_metrica_con_consenso
 
 # ================= CONFIGURACIÓN Y MODELOS =================
 # Los modelos se cargan aquí afuera para que se suban a la RAM 
@@ -115,19 +115,20 @@ def ejecutar_modelo(img):
         # Detiene el cronómetro justo en la decisión final
         latencia_ms = (time.time() - tiempo_inicio) * 1000
 
-        # 4. Lógica de Decisión del Proyecto Edge IoT
+        # 4. Lógica de Decisión del Proyecto Edge IoT (Con Consenso y Antirrebote)
         if plate is None:
             estado = "NO CONCLUYENTE"
             color = (0, 165, 255) 
             texto_final = f"INCIERTO: {raw} ({latencia_ms:.0f}ms)"
-            # Los casos no concluyentes también deben reportarse[cite: 1]
-            conn = sqlite3.connect("alpr_edge.db")
-            conn.execute("INSERT INTO historial_lecturas (placa, estado, latencia_ms) VALUES (?, ?, ?)", 
-                         (raw, estado, latencia_ms))
-            conn.commit()
-            conn.close()
+            # Los casos no concluyentes pasan por el buffer para evitar spam[cite: 1]
+            registrar_metrica_con_consenso(raw, latencia_ms)
         else:
-            estado = validar_y_registrar(plate, latencia_ms)
+            # Consultamos la base de datos solo para saber de qué color pintar el cuadro
+            estado = consultar_autorizacion(plate)
+            
+            # Enviamos la placa al filtro de consenso para las métricas del proyecto
+            registrar_metrica_con_consenso(plate, latencia_ms)
+            
             color = (0, 255, 0) if estado == "REGISTRADA" else (0, 0, 255)
             texto_final = f"{plate} - {estado} ({latencia_ms:.0f}ms)"
 
