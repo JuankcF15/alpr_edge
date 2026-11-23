@@ -6,8 +6,14 @@
 //const char* ssid = "FIBRAZO-8891D0";
 //const char* password = "45552647";
 
-const char* ssid = "FABLAB-UdeC2";
-const char* password = "3Dprint2026*";
+//const char* ssid = "FABLAB-UdeC2";
+//const char* password = "3Dprint2026*";
+
+//const char* ssid = "UNICARTAGENA OFICIAL";
+//const char* password = "";
+
+const char* ssid = "A56";
+const char* password = "12345678";
 
 // Reemplaza con la IP local de tu laptop Debian en la red
 String serverName = "http://192.168.1.137:8000/upload"; 
@@ -82,6 +88,13 @@ void setup() {
   if (err != ESP_OK) {
     Serial.printf("Error al iniciar la cámara: 0x%x", err);
     return;
+  }
+
+  // Corregir efecto espejo (Horizontal Mirror) por hardware
+  sensor_t * s = esp_camera_sensor_get();
+  if (s != NULL) {
+    s->set_hmirror(s, 1); // 1 = activar espejo horizontal, 0 = desactivar
+    // s->set_vflip(s, 1); // Descomenta esta línea si además la imagen sale de cabeza
   }
 }
 
