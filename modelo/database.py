@@ -28,6 +28,25 @@ def inicializar_bd():
                   latencia_ms REAL,
                   timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)''')
     
+    c.execute('''CREATE TABLE IF NOT EXISTS pruebas_campo
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                  id_caso TEXT UNIQUE,
+                  timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                  texto_ocr_crudo TEXT,
+                  texto_normalizado TEXT,
+                  confianza_ocr REAL,
+                  decision TEXT,
+                  motivo_no_concluyente TEXT,
+                  t_captura_ms REAL,
+                  t_transmision_ms REAL,
+                  t_deteccion_ms REAL,
+                  t_ocr_ms REAL,
+                  t_consulta_ms REAL,
+                  t_decision_ms REAL,
+                  t_total_ms REAL,
+                  img_original TEXT,
+                  img_recorte TEXT)''')
+
     # Insertar placas de prueba simuladas
     placas_prueba = [('ABC12G',), ('XYZ987',), ('MOT01A',)]
     c.executemany("INSERT OR IGNORE INTO autorizados (placa) VALUES (?)", placas_prueba)
@@ -109,3 +128,72 @@ def registrar_metrica_con_consenso(placa_leida: str, latencia_ms: float):
         }
     
     return None
+
+# ================= FUNCIONES PARA MODO PRUEBAS =================
+
+def guardar_prueba_campo(datos: dict) -> str:
+    """Inserta un caso evaluado en pruebas_campo y retorna el id_caso asignado (ej. C001)."""
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+
+    c.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM pruebas_campo")
+    siguiente_num = c.fetchone()[0]
+    id_caso = datos.get("id_caso") or f"C{siguiente_num:03d}"
+
+    c.execute(
+        """INSERT INTO pruebas_campo (
+            id_caso, texto_ocr_crudo, texto_normalizado, confianza_ocr,
+            decision, motivo_no_concluyente,
+            t_captura_ms, t_transmision_ms, t_deteccion_ms,
+            t_ocr_ms, t_consulta_ms, t_decision_ms, t_total_ms,
+            img_original, img_recorte
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            id_caso,
+            datos["texto_ocr_crudo"],
+            datos["texto_normalizado"],
+            datos["confianza_ocr"],
+            datos["decision"],
+            datos["motivo_no_concluyente"],
+            datos["t_captura_ms"],
+            datos["t_transmision_ms"],
+            datos["t_deteccion_ms"],
+            datos["t_ocr_ms"],
+            datos["t_consulta_ms"],
+            datos["t_decision_ms"],
+            datos["t_total_ms"],
+            datos["img_original"],
+            datos["img_recorte"],
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return id_caso
+
+
+def obtener_pruebas_campo():
+    """Retorna columnas y filas de pruebas_campo ordenadas por ID para exportar CSV."""
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute(
+        """SELECT id_caso, timestamp, texto_ocr_crudo, texto_normalizado, confianza_ocr,
+                  decision, motivo_no_concluyente,
+                  t_captura_ms, t_transmision_ms, t_deteccion_ms,
+                  t_ocr_ms, t_consulta_ms, t_decision_ms, t_total_ms,
+                  img_original, img_recorte
+           FROM pruebas_campo
+           ORDER BY id ASC"""
+    )
+    columnas = [desc[0] for desc in c.description]
+    filas = c.fetchall()
+    conn.close()
+    return columnas, filas
+
+
+def contar_pruebas_campo() -> int:
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM pruebas_campo")
+    total = c.fetchone()[0]
+    conn.close()
+    return total
