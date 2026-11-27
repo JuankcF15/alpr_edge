@@ -10,31 +10,33 @@ from modelo.database import consultar_autorizacion, registrar_metrica_con_consen
 # ================= CONFIGURACIÓN Y MODELOS =================
 MODEL = "models/plate_detector/detector-placas-colombia.pt"
 OCR_MODEL = "cct-s-v1-global-model"
-#VEHICLE_MODEL = "models/yolov8n.pt"
+# VEHICLE_MODEL = "models/yolov8n.pt"
 
 det = YOLO(MODEL)
-#veh_det = YOLO(VEHICLE_MODEL)
+# veh_det = YOLO(VEHICLE_MODEL)
 ocr = LicensePlateRecognizer(OCR_MODEL)
 
-COCO_MOTO = {3}
-COCO_CARRO = {2, 5, 7}
-VEHICLE_CONF = 0.25
-ASPECT_RATIO_MOTO_MAX = 1.5
+# Parámetros de clasificación de vehículo (desactivados: ya no se sobrescribe el 6.º carácter)
+# COCO_MOTO = {3}
+# COCO_CARRO = {2, 5, 7}
+# VEHICLE_CONF = 0.25
+# ASPECT_RATIO_MOTO_MAX = 1.5
+
 OCR_CONF_MIN = 0.60  # Umbral mínimo de confianza OCR para considerar una lectura válida
 
 TO_LETTER = {"0": "O", "1": "I", "2": "Z", "5": "S", "8": "B", "6": "G"}
 TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8", "G": "6"}
 PLATE_RE_CARRO = re.compile(r"[A-Z]{3}\d{3}")
 PLATE_RE_MOTO = re.compile(r"[A-Z]{3}\d{2}[A-Z]")
-DIGITOS_AMBIGUOS = set(TO_LETTER)
-LETRAS_AMBIGUAS = set(TO_LETTER.values())
+# DIGITOS_AMBIGUOS = set(TO_LETTER)
+# LETRAS_AMBIGUAS = set(TO_LETTER.values())
 
 OUTPUT_DIR = "./output_images"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
 # ================= FUNCIONES DE APOYO =================
-def normalize(raw, prefer_moto=None):
+def normalize(raw):
     s = re.sub(r"[^A-Z0-9]", "", raw.upper())
     for k in range(max(1, len(s) - 5)):
         w = list(s[k:k + 6])
@@ -62,24 +64,24 @@ def normalize(raw, prefer_moto=None):
     return None, None
 
 
-def tipo_por_vehiculo(plate_box, vehicle_boxes):
-    px1, py1, px2, py2 = plate_box
-    pcx, pcy = (px1 + px2) / 2, (py1 + py2) / 2
-    mejor_area, mejor_cls = None, None
-    for vx1, vy1, vx2, vy2, cls in vehicle_boxes:
-        if not (vx1 <= pcx <= vx2 and vy1 <= pcy <= vy2):
-            continue
-        area = (vx2 - vx1) * (vy2 - vy1)
-        if mejor_area is None or area < mejor_area:
-            mejor_area = area
-            mejor_cls = cls
-    if mejor_cls is None:
-        return None
-    if mejor_cls in COCO_MOTO:
-        return True
-    if mejor_cls in COCO_CARRO:
-        return False
-    return None
+# def tipo_por_vehiculo(plate_box, vehicle_boxes):
+#     px1, py1, px2, py2 = plate_box
+#     pcx, pcy = (px1 + px2) / 2, (py1 + py2) / 2
+#     mejor_area, mejor_cls = None, None
+#     for vx1, vy1, vx2, vy2, cls in vehicle_boxes:
+#         if not (vx1 <= pcx <= vx2 and vy1 <= pcy <= vy2):
+#             continue
+#         area = (vx2 - vx1) * (vy2 - vy1)
+#         if mejor_area is None or area < mejor_area:
+#             mejor_area = area
+#             mejor_cls = cls
+#     if mejor_cls is None:
+#         return None
+#     if mejor_cls in COCO_MOTO:
+#         return True
+#     if mejor_cls in COCO_CARRO:
+#         return False
+#     return None
 
 
 def _extraer_confianza_de_pred(pred, raw_len: int):
@@ -142,11 +144,11 @@ def ejecutar_modelo(
     img_original = img.copy()
     alto_img, ancho_img = img.shape[:2]
 
-    # 1. Etapa de Detección (YOLO placas + YOLO vehículos)
+    # 1. Etapa de Detección (solo YOLO de placas)
     t_det_inicio = time.perf_counter()
     res = det(img, conf=0.25, verbose=False)[0]
-    #res_veh = veh_det(img, conf=VEHICLE_CONF, classes=sorted(COCO_MOTO | COCO_CARRO), verbose=False)[0]
-    #vehicle_boxes = [(*map(float, vbox.xyxy[0]), int(vbox.cls[0])) for vbox in res_veh.boxes]
+    # res_veh = veh_det(img, conf=VEHICLE_CONF, classes=sorted(COCO_MOTO | COCO_CARRO), verbose=False)[0]
+    # vehicle_boxes = [(*map(float, vbox.xyxy[0]), int(vbox.cls[0])) for vbox in res_veh.boxes]
     t_deteccion_ms = (time.perf_counter() - t_det_inicio) * 1000.0
 
     candidatos_eval = []
@@ -161,16 +163,17 @@ def ejecutar_modelo(
         if crop.shape[0] == 0 or crop.shape[1] == 0:
             continue
 
-        ancho, alto = x2 - x1, y2 - y1
-        aspect_ratio = ancho / alto if alto else None
-        prefer_moto = tipo_por_vehiculo((x1, y1, x2, y2), vehicle_boxes)
-        if prefer_moto is None and aspect_ratio is not None:
-            prefer_moto = aspect_ratio < ASPECT_RATIO_MOTO_MAX
+        # Desactivado: ya no forzamos carro/moto por relación de aspecto ni por yolov8n
+        # ancho, alto = x2 - x1, y2 - y1
+        # aspect_ratio = ancho / alto if alto else None
+        # prefer_moto = tipo_por_vehiculo((x1, y1, x2, y2), vehicle_boxes)
+        # if prefer_moto is None and aspect_ratio is not None:
+        #     prefer_moto = aspect_ratio < ASPECT_RATIO_MOTO_MAX
 
         # 3. Etapa de OCR y Normalización
         t_ocr_inicio = time.perf_counter()
         raw, confianza_ocr = ejecutar_ocr_con_confianza(crop)
-        plate, tipo = normalize(raw, prefer_moto=prefer_moto)
+        plate, tipo = normalize(raw)
         t_ocr_ms = (time.perf_counter() - t_ocr_inicio) * 1000.0
 
         # Clasificar validez y motivo de fallo para el evaluador
