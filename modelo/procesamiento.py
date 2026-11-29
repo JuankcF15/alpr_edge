@@ -3,36 +3,115 @@ import re
 import cv2
 import time
 import numpy as np
-from ultralytics import YOLO
+import onnxruntime as ort
 from fast_plate_ocr import LicensePlateRecognizer
 from modelo.database import consultar_autorizacion, registrar_metrica_con_consenso
 
 # ================= CONFIGURACIÓN Y MODELOS =================
-MODEL = "models/plate_detector/detector-placas-colombia.pt"
+ONNX_MODEL = os.getenv("ONNX_MODEL_PATH", "models/plate_detector/detector-placas-colombia.onnx")
 OCR_MODEL = "cct-s-v1-global-model"
-# VEHICLE_MODEL = "models/yolov8n.pt"
+ORT_THREADS = int(os.getenv("ORT_THREADS", "3"))  # 3 hilos en Pi 3B+ deja 1 núcleo libre para FastAPI/Wi-Fi
 
-det = YOLO(MODEL)
-# veh_det = YOLO(VEHICLE_MODEL)
-ocr = LicensePlateRecognizer(OCR_MODEL)
-
-# Parámetros de clasificación de vehículo (desactivados: ya no se sobrescribe el 6.º carácter)
-# COCO_MOTO = {3}
-# COCO_CARRO = {2, 5, 7}
-# VEHICLE_CONF = 0.25
-# ASPECT_RATIO_MOTO_MAX = 1.5
-
+PLATE_CONF_MIN = 0.25
+PLATE_IOU_NMS = 0.45
 OCR_CONF_MIN = 0.60  # Umbral mínimo de confianza OCR para considerar una lectura válida
 
 TO_LETTER = {"0": "O", "1": "I", "2": "Z", "5": "S", "8": "B", "6": "G"}
 TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "S": "5", "B": "8", "G": "6"}
 PLATE_RE_CARRO = re.compile(r"[A-Z]{3}\d{3}")
 PLATE_RE_MOTO = re.compile(r"[A-Z]{3}\d{2}[A-Z]")
-# DIGITOS_AMBIGUOS = set(TO_LETTER)
-# LETRAS_AMBIGUAS = set(TO_LETTER.values())
 
 OUTPUT_DIR = "./output_images"
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+# ================= DETECTOR YOLO EN ONNX PURO =================
+class DetectorPlacasONNX:
+    def __init__(self, model_path: str, num_threads: int = 3):
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = num_threads
+        opts.inter_op_num_threads = 1
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts.enable_cpu_mem_arena = False  # Evita que ONNX Runtime retenga bloques de RAM sin usar
+
+        self.session = ort.InferenceSession(
+            model_path,
+            sess_options=opts,
+            providers=["CPUExecutionProvider"],
+        )
+        inp = self.session.get_inputs()[0]
+        self.input_name = inp.name
+        shape = inp.shape
+
+        # Detecta automáticamente si el modelo se exportó en 416x416 o 640x640
+        self.input_h = shape[2] if isinstance(shape[2], int) else 416
+        self.input_w = shape[3] if isinstance(shape[3], int) else 416
+
+    def _letterbox(self, img):
+        h, w = img.shape[:2]
+        scale = min(self.input_w / w, self.input_h / h)
+        new_w, new_h = int(round(w * scale)), int(round(h * scale))
+
+        resized = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+        pad_x = (self.input_w - new_w) // 2
+        pad_y = (self.input_h - new_h) // 2
+        pad_r = self.input_w - new_w - pad_x
+        pad_b = self.input_h - new_h - pad_y
+
+        padded = cv2.copyMakeBorder(
+            resized, pad_y, pad_b, pad_x, pad_r,
+            cv2.BORDER_CONSTANT, value=(114, 114, 114),
+        )
+        rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
+        tensor = np.transpose(rgb, (2, 0, 1)).astype(np.float32) * (1.0 / 255.0)
+        tensor = np.ascontiguousarray(tensor[np.newaxis, ...])
+        return tensor, scale, pad_x, pad_y
+
+    def detectar(self, img, conf_thres: float = PLATE_CONF_MIN, iou_thres: float = PLATE_IOU_NMS):
+        h_orig, w_orig = img.shape[:2]
+        tensor, scale, pad_x, pad_y = self._letterbox(img)
+
+        salida = self.session.run(None, {self.input_name: tensor})[0]
+        preds = salida[0]
+
+        # Formato estándar YOLOv8/v11: (4 + clases, N) -> transponer a (N, 4 + clases)
+        if preds.ndim == 2 and preds.shape[0] < preds.shape[1]:
+            preds = preds.T
+
+        scores_cls = preds[:, 4:]
+        confs = scores_cls[:, 0] if scores_cls.shape[1] == 1 else np.max(scores_cls, axis=1)
+
+        mask = confs >= conf_thres
+        preds = preds[mask]
+        confs = confs[mask]
+        if len(preds) == 0:
+            return []
+
+        cx, cy, bw, bh = preds[:, 0], preds[:, 1], preds[:, 2], preds[:, 3]
+        x1 = np.clip((cx - bw * 0.5 - pad_x) / scale, 0, w_orig)
+        y1 = np.clip((cy - bh * 0.5 - pad_y) / scale, 0, h_orig)
+        x2 = np.clip((cx + bw * 0.5 - pad_x) / scale, 0, w_orig)
+        y2 = np.clip((cy + bh * 0.5 - pad_y) / scale, 0, h_orig)
+
+        nms_boxes = [
+            [int(x1[i]), int(y1[i]), int(x2[i] - x1[i]), int(y2[i] - y1[i])]
+            for i in range(len(preds))
+        ]
+        nms_scores = [float(c) for c in confs]
+
+        indices = cv2.dnn.NMSBoxes(nms_boxes, nms_scores, conf_thres, iou_thres)
+        if len(indices) == 0:
+            return []
+
+        cajas = []
+        for idx in np.asarray(indices).flatten():
+            cajas.append((int(x1[idx]), int(y1[idx]), int(x2[idx]), int(y2[idx]), float(confs[idx])))
+        return cajas
+
+
+# Carga única en RAM al iniciar el servidor
+det = DetectorPlacasONNX(ONNX_MODEL, num_threads=ORT_THREADS)
+ocr = LicensePlateRecognizer(OCR_MODEL)
 
 
 # ================= FUNCIONES DE APOYO =================
@@ -62,26 +141,6 @@ def normalize(raw):
             return candidato, "moto"
 
     return None, None
-
-
-# def tipo_por_vehiculo(plate_box, vehicle_boxes):
-#     px1, py1, px2, py2 = plate_box
-#     pcx, pcy = (px1 + px2) / 2, (py1 + py2) / 2
-#     mejor_area, mejor_cls = None, None
-#     for vx1, vy1, vx2, vy2, cls in vehicle_boxes:
-#         if not (vx1 <= pcx <= vx2 and vy1 <= pcy <= vy2):
-#             continue
-#         area = (vx2 - vx1) * (vy2 - vy1)
-#         if mejor_area is None or area < mejor_area:
-#             mejor_area = area
-#             mejor_cls = cls
-#     if mejor_cls is None:
-#         return None
-#     if mejor_cls in COCO_MOTO:
-#         return True
-#     if mejor_cls in COCO_CARRO:
-#         return False
-#     return None
 
 
 def _extraer_confianza_de_pred(pred, raw_len: int):
@@ -134,41 +193,34 @@ def ejecutar_modelo(
     t_transmision_ms: float = 0.0,
     evaluador=None,
 ):
-    """Procesa una imagen, mide tiempos por etapa y alimenta tanto /stream como /pruebas."""
+    """Procesa una imagen con ONNX puro, mide tiempos por etapa y alimenta /stream y /pruebas."""
     if img is None:
         return
 
     tiempo_inicio = time.perf_counter()
 
-    # Guardar copia limpia ANTES de dibujar cuadros (para evidencias/C00X_orig.jpg)
+    # Copia limpia antes de dibujar cuadros (para recortes OCR y evidencias/C00X_orig.jpg)
     img_original = img.copy()
     alto_img, ancho_img = img.shape[:2]
 
-    # 1. Etapa de Detección (solo YOLO de placas)
+    # 1. Etapa de Detección (ONNX Runtime sin PyTorch)
     t_det_inicio = time.perf_counter()
-    res = det(img, conf=0.25, verbose=False)[0]
-    # res_veh = veh_det(img, conf=VEHICLE_CONF, classes=sorted(COCO_MOTO | COCO_CARRO), verbose=False)[0]
-    # vehicle_boxes = [(*map(float, vbox.xyxy[0]), int(vbox.cls[0])) for vbox in res_veh.boxes]
+    cajas = det.detectar(img, conf_thres=PLATE_CONF_MIN, iou_thres=PLATE_IOU_NMS)
     t_deteccion_ms = (time.perf_counter() - t_det_inicio) * 1000.0
 
     candidatos_eval = []
     modo_pruebas_activo = bool(evaluador and evaluador.activo)
 
     # 2. Procesamiento de detecciones
-    for box in res.boxes:
-        x1, y1, x2, y2 = map(int, box.xyxy[0])
+    for x1, y1, x2, y2, _det_conf in cajas:
         pad = 4
-        crop = img_original[max(0, y1 - pad):min(alto_img, y2 + pad), max(0, x1 - pad):min(ancho_img, x2 + pad)]
+        crop = img_original[
+            max(0, y1 - pad):min(alto_img, y2 + pad),
+            max(0, x1 - pad):min(ancho_img, x2 + pad),
+        ]
 
         if crop.shape[0] == 0 or crop.shape[1] == 0:
             continue
-
-        # Desactivado: ya no forzamos carro/moto por relación de aspecto ni por yolov8n
-        # ancho, alto = x2 - x1, y2 - y1
-        # aspect_ratio = ancho / alto if alto else None
-        # prefer_moto = tipo_por_vehiculo((x1, y1, x2, y2), vehicle_boxes)
-        # if prefer_moto is None and aspect_ratio is not None:
-        #     prefer_moto = aspect_ratio < ASPECT_RATIO_MOTO_MAX
 
         # 3. Etapa de OCR y Normalización
         t_ocr_inicio = time.perf_counter()
@@ -176,7 +228,6 @@ def ejecutar_modelo(
         plate, tipo = normalize(raw)
         t_ocr_ms = (time.perf_counter() - t_ocr_inicio) * 1000.0
 
-        # Clasificar validez y motivo de fallo para el evaluador
         conf_valor = confianza_ocr if confianza_ocr is not None else 0.0
         if plate is None:
             es_valida = False
@@ -208,7 +259,6 @@ def ejecutar_modelo(
         cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
         cv2.putText(img, texto_final, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
 
-        # Guardar candidato para el evaluador de campo
         en_roi = evaluador._en_roi_y_tamano((x1, y1, x2, y2), ancho_img, alto_img) if evaluador else False
         candidatos_eval.append({
             "en_roi": en_roi,
@@ -229,7 +279,7 @@ def ejecutar_modelo(
     cv2.imwrite(tmp_path, img)
     os.replace(tmp_path, output_path)
 
-    # 6. Alimentar el evaluador de /pruebas (prioriza la placa más grande dentro del ROI)
+    # 6. Alimentar el evaluador de /pruebas
     if evaluador is not None:
         if candidatos_eval:
             candidatos_eval.sort(key=lambda c: (c["en_roi"], c["area"]), reverse=True)
@@ -250,7 +300,6 @@ def ejecutar_modelo(
                 t_ocr_ms=mejor["t_ocr_ms"],
             )
         else:
-            # Avisar al evaluador que no hubo placa para mantener vivo /stream_pruebas y soltar BLOQUEADO
             evaluador.procesar_frame(
                 img_original=img_original,
                 img_anotada=img,
